@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.env
+.pytest_cache/
+*.egg-info/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store
+
+# Data
+data/
+*.parquet
+*.feather
+
+# Model artifacts
+models/
+checkpoints/
+mlruns/
+mlartifacts/
+*.pt
+*.pth
+*.ckpt
+*.joblib
+*.pkl
+
+# Secrets
+kaggle.json
