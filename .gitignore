@@ -30,3 +30,6 @@ mlartifacts/
 
 # Secrets
 kaggle.json
+
+# Draft notebooks
+notebooks/scratch/
