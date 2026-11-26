@@ -2,3 +2,4 @@
 seaborn==0.13.2
 jupyter
 ipykernel
+pytest==9.2.0
