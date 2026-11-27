@@ -22,3 +22,4 @@ def test_to_long():
     assert sales[day_cols].to_numpy().sum(dtype=np.int64) == long["sales"].to_numpy().sum(dtype=np.int64)
     assert not long.duplicated(["id", "d"]).any()
     assert long["sell_price"].notna().all()
+
