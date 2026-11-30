@@ -48,7 +48,7 @@ def test_sales_features_only_use_days_at_least_horizon_before():
     clean = build_features(sales, prices, calendar, max_day=N_TOY_DAYS)
     dirty = build_features(leaked, prices, calendar, max_day=N_TOY_DAYS)
     rows = clean["d"] <= train_end + HORIZON
-    columns = FEATURE_SETS["v1"]
+    columns = FEATURE_SETS["v2"]
     pd.testing.assert_frame_equal(clean.loc[rows, columns], dirty.loc[rows, columns])
 
 

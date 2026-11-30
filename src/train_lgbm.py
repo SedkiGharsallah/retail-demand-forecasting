@@ -47,7 +47,7 @@ def christmas_days(calendar: pd.DataFrame) -> np.ndarray:
 
 
 def train_fold(
-    features: pd.DataFrame, fold: Fold, feature_cols: list[str], christmas: np.ndarray
+    features: pd.DataFrame, fold: Fold, feature_cols: list[str], christmas: np.ndarray, params: dict,
 ) -> lgb.Booster:
     """Fit on days <= train_end - HORIZON, early-stop on the last HORIZON training days.
 
@@ -67,7 +67,7 @@ def train_fold(
         reference=fit_set,
     )
     return lgb.train(
-        PARAMS,
+        params,
         fit_set,
         num_boost_round=NUM_BOOST_ROUND,
         valid_sets=[stop_set],
@@ -101,9 +101,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--feature-set", default="v1", choices=sorted(FEATURE_SETS))
     parser.add_argument("--folds", nargs="+", default=None, help="fold names (default: all)")
+    parser.add_argument("--seed", type=int, default=PARAMS["seed"])
     args = parser.parse_args()
 
     feature_cols = FEATURE_SETS[args.feature_set]
+    params = PARAMS | {"seed": args.seed}
     folds = [f for f in make_folds() if args.folds is None or f.name in args.folds]
 
     sales, calendar, prices = load_data()
@@ -119,8 +121,8 @@ def main() -> None:
     mlflow.set_tracking_uri(MLFLOW_URI)
     mlflow.set_experiment(EXPERIMENT)
     rows = []
-    with mlflow.start_run(run_name=f"lgbm_tweedie_{args.feature_set}"):
-        mlflow.log_params(PARAMS | {
+    with mlflow.start_run(run_name=f"lgbm_tweedie_{args.feature_set}_seed{args.seed}"):
+        mlflow.log_params(params | {
             "feature_set": args.feature_set,
             "num_boost_round": NUM_BOOST_ROUND,
             "early_stopping_rounds": EARLY_STOPPING_ROUNDS,
@@ -129,11 +131,13 @@ def main() -> None:
         for fold in folds:
             with mlflow.start_run(run_name=fold.name, nested=True):
                 start = time.time()
-                model = train_fold(features, fold, feature_cols, christmas)
+                model = train_fold(features, fold, feature_cols, christmas, params)
                 point = predict_fold(model, features, fold, feature_cols, train["id"])
                 scores = evaluate_fold(train, prices, calendar, fold, point, poisson_quantiles(point))
 
-                mlflow.log_param("fold", fold.name)
+                mlflow.log_params(
+                    {"fold": fold.name, "feature_set": args.feature_set, "seed": args.seed}
+                )
                 mlflow.log_metrics(scores | {
                     "best_iteration": model.best_iteration,
                     "train_minutes": (time.time() - start) / 60,

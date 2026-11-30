@@ -38,8 +38,13 @@ FEATURES_V1 = [
     *EVENT_COLS,
     "event_tomorrow",
 ]
-FEATURE_SETS = {"v1": FEATURES_V1}
-
+FEATURES_V2 = [
+    *FEATURES_V1,
+    "item_rolling_mean_28",
+    "store_dept_rolling_mean_28",
+    "store_rolling_mean_28",
+]
+FEATURE_SETS = {"v1": FEATURES_V1, "v2": FEATURES_V2}
 
 def _shift(values: np.ndarray, days: int) -> np.ndarray:
     """Shift each row right by `days` columns, filling the first columns with NaN."""
@@ -53,6 +58,14 @@ def _rolling(values: np.ndarray, window: int, stat: str, min_periods: int = 1) -
     rolled = getattr(pd.DataFrame(values.T).rolling(window, min_periods=min_periods), stat)()
     return rolled.to_numpy(dtype=np.float32).T
 
+def _group_rolling_mean(base: np.ndarray, groups: np.ndarray, window: int) -> np.ndarray:
+    """Mean of `base` over the series of each group (NaN ignored), then trailing rolling mean.
+
+    Returns one row per series: every series gets the value of its group.
+    """
+    codes, _ = pd.factorize(groups)
+    group_mean = pd.DataFrame(base).groupby(codes).mean().to_numpy(dtype=np.float32)
+    return _rolling(group_mean, window, "mean")[codes]
 
 def price_matrix(
     sales: pd.DataFrame, prices: pd.DataFrame, calendar: pd.DataFrame, n_days: int
@@ -98,6 +111,13 @@ def build_features(
     for window in ROLLING_WINDOWS:
         features[f"rolling_mean_{window}"] = _rolling(base, window, "mean")
     features["rolling_std_28"] = _rolling(base, 28, "std", min_periods=2)
+    groups = {
+        "item": sales["item_id"].astype(str),
+        "store_dept": sales["store_id"].astype(str) + "_" + sales["dept_id"].astype(str),
+        "store": sales["store_id"].astype(str),
+    }
+    for name, keys in groups.items():
+        features[f"{name}_rolling_mean_28"] = _group_rolling_mean(base, keys.to_numpy(), 28)
     launch_day = on_sale.argmax(axis=1)
     features["days_since_launch"] = (
         np.arange(max_day)[None, :] - launch_day[:, None]
