@@ -78,6 +78,9 @@ def rmsse(history: np.ndarray, actual: np.ndarray, forecast: np.ndarray) -> floa
         return np.nan
 
     scale = np.mean(np.diff(active_history.astype(np.float64)) ** 2)
+    if scale == 0:
+        return np.nan
+
     mse = np.mean(np.subtract(actual, forecast, dtype=np.float64) ** 2)
     return float(np.sqrt(mse / scale))
 
@@ -155,6 +158,8 @@ def scaled_pinball_loss(
         return np.nan
 
     scale = np.mean(np.abs(np.diff(active_history)))
+    if scale == 0:
+        return np.nan
     error = actual - forecast
     loss = np.mean(np.maximum(quantile * error, (quantile - 1) * error))
     return float(loss / scale)

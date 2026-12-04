@@ -214,3 +214,11 @@ def test_check_quantiles_rejects_crossing_and_missing_quantiles():
         check_quantiles(crossing, n_series=2)
     with pytest.raises(ValueError):
         check_quantiles({0.5: quantiles[0.5]}, n_series=2)
+def test_rmsse_is_nan_for_constant_history():
+    history = np.array([0, 2, 2, 2])
+    assert np.isnan(rmsse(history, np.array([3, 1]), np.array([2.0, 2.0])))
+
+
+def test_scaled_pinball_loss_is_nan_for_constant_history():
+    history = np.array([0, 2, 2, 2])
+    assert np.isnan(scaled_pinball_loss(history, np.array([3]), np.array([2.0]), 0.5))
