@@ -1,7 +1,7 @@
-"""Feature engineering for LightGBM with the direct strategy.
+"""Feature engineering for direct and recursive LightGBM forecasts.
 
-Every feature built from sales is lagged by at least HORIZON days: a row of day t only uses
-sales up to t - HORIZON, so one model serves the whole 28-day horizon without leakage.
+Direct sales features are lagged by at least HORIZON days, so one model serves the whole
+28-day horizon. Recursive sales features also use shorter lags for one-day forecasts.
 Prices, calendar and events are treated as known in advance (planned shelf prices).
 No feature depends on a fold, so the table is built once and shared by all folds.
 """
@@ -28,8 +28,8 @@ FEATURES_V1 = [
     "sell_price",
     "price_change_1w",
     *[f"lag_{lag}" for lag in LAGS],
-    *[f"rolling_mean_{window}" for window in ROLLING_WINDOWS],
-    "rolling_std_28",
+    *[f"rolling_mean_{window}_lag{HORIZON}" for window in ROLLING_WINDOWS],
+    f"rolling_std_28_lag{HORIZON}",
     "days_since_launch",
     "snap",
     "wday",
@@ -40,12 +40,39 @@ FEATURES_V1 = [
 ]
 FEATURES_V2 = [
     *FEATURES_V1,
-    "item_rolling_mean_28",
-    "store_dept_rolling_mean_28",
-    "store_rolling_mean_28",
+    f"item_rolling_mean_28_lag{HORIZON}",
+    f"store_dept_rolling_mean_28_lag{HORIZON}",
+    f"store_rolling_mean_28_lag{HORIZON}",
 ]
-FEATURE_SETS = {"v1": FEATURES_V1, "v2": FEATURES_V2}
 
+FEATURES_V3 = [
+    *FEATURES_V1,
+    "lag_364",
+    "last_year_rolling_mean_28",
+    "last_year_growth",
+    "trend_7_91",
+]
+FEATURES_RECURSIVE_V1 = [
+    *FEATURES_V1,
+    "lag_1",
+    "lag_7",
+    "rolling_mean_7_lag1",
+]
+FEATURES_RECURSIVE_V2=[
+    *FEATURES_V1,
+    "lag_1",
+    "lag_7",
+    "rolling_mean_7_lag1",
+    "last_year_rolling_mean_28",
+]
+FEATURE_SETS = {
+    "v1": FEATURES_V1,
+    "v2": FEATURES_V2,
+    "v3": FEATURES_V3,
+    "v1_plus_last_year": [*FEATURES_V1, "last_year_rolling_mean_28"],
+    "v1_plus_item": [*FEATURES_V1, f"item_rolling_mean_28_lag{HORIZON}"],
+    "v1_plus_both": [*FEATURES_V1,"last_year_rolling_mean_28",f"item_rolling_mean_28_lag{HORIZON}",],
+}
 def _shift(values: np.ndarray, days: int) -> np.ndarray:
     """Shift each row right by `days` columns, filling the first columns with NaN."""
     shifted = np.full(values.shape, np.nan, dtype=np.float32)
@@ -66,6 +93,12 @@ def _group_rolling_mean(base: np.ndarray, groups: np.ndarray, window: int) -> np
     codes, _ = pd.factorize(groups)
     group_mean = pd.DataFrame(base).groupby(codes).mean().to_numpy(dtype=np.float32)
     return _rolling(group_mean, window, "mean")[codes]
+
+def _safe_ratio(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
+    """numerator / denominator, NaN where the denominator is 0 or missing."""
+    ratio = np.full(numerator.shape, np.nan, dtype=np.float32)
+    np.divide(numerator, denominator, out=ratio, where=denominator > 0)
+    return ratio
 
 def price_matrix(
     sales: pd.DataFrame, prices: pd.DataFrame, calendar: pd.DataFrame, n_days: int
@@ -93,7 +126,7 @@ def build_features(
 
     Columns: id, hierarchy, d, sales (target, NaN for days missing from `sales`) and all
     features. `sales` may stop before max_day (e.g. the training split): the lags of the
-    missing days only point to known days.
+    missing days read from the available history and return NaN for unavailable sales.
     """
     n_series = len(sales)
     available = [f"d_{d}" for d in range(1, max_day + 1) if f"d_{d}" in sales.columns]
@@ -109,15 +142,28 @@ def build_features(
         features[f"lag_{lag}"] = _shift(units, lag)
     base = features[f"lag_{HORIZON}"]
     for window in ROLLING_WINDOWS:
-        features[f"rolling_mean_{window}"] = _rolling(base, window, "mean")
-    features["rolling_std_28"] = _rolling(base, 28, "std", min_periods=2)
+        features[f"rolling_mean_{window}_lag{HORIZON}"] = _rolling(base, window, "mean")
+    features[f"rolling_std_28_lag{HORIZON}"] = _rolling(base, 28, "std", min_periods=2)
     groups = {
         "item": sales["item_id"].astype(str),
         "store_dept": sales["store_id"].astype(str) + "_" + sales["dept_id"].astype(str),
         "store": sales["store_id"].astype(str),
     }
     for name, keys in groups.items():
-        features[f"{name}_rolling_mean_28"] = _group_rolling_mean(base, keys.to_numpy(), 28)
+        features[f"{name}_rolling_mean_28_lag{HORIZON}"] = _group_rolling_mean(
+            base, keys.to_numpy(), 28
+        )
+    features["lag_1"] = _shift(units, 1)
+    features["lag_7"] = _shift(units, 7)
+    features["lag_364"] = _shift(units, 364)
+    features["rolling_mean_7_lag1"] = _rolling(features["lag_1"], 7, "mean")
+    last_year = _rolling(_shift(units, 350), 28, "mean")
+    last_year_base = _rolling(_shift(units, 392), 28, "mean")
+    features["last_year_rolling_mean_28"] = last_year
+    features["last_year_growth"] = _safe_ratio(last_year, last_year_base)
+    features["trend_7_91"] = _safe_ratio(
+        features[f"rolling_mean_7_lag{HORIZON}"], features[f"rolling_mean_91_lag{HORIZON}"]
+    )
     launch_day = on_sale.argmax(axis=1)
     features["days_since_launch"] = (
         np.arange(max_day)[None, :] - launch_day[:, None]

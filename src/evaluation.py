@@ -77,8 +77,8 @@ def rmsse(history: np.ndarray, actual: np.ndarray, forecast: np.ndarray) -> floa
     if len(active_history) < 2:
         return np.nan
 
-    scale = np.mean(np.diff(active_history) ** 2)
-    mse = np.mean((actual - forecast) ** 2)
+    scale = np.mean(np.diff(active_history.astype(np.float64)) ** 2)
+    mse = np.mean(np.subtract(actual, forecast, dtype=np.float64) ** 2)
     return float(np.sqrt(mse / scale))
 
 def compute_weights(

@@ -4,7 +4,7 @@ import pandas as pd
 from src.evaluation import HORIZON
 from src.features import FEATURE_SETS, build_features
 
-N_TOY_DAYS = 120
+N_TOY_DAYS = 500
 
 
 def _toy_data() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -42,13 +42,13 @@ def _toy_data() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
 
 def test_sales_features_only_use_days_at_least_horizon_before():
     sales, prices, calendar = _toy_data()
-    train_end = 60
+    train_end = 440
     leaked = sales.copy()
     leaked[[f"d_{d}" for d in range(train_end + 1, N_TOY_DAYS + 1)]] = 999
     clean = build_features(sales, prices, calendar, max_day=N_TOY_DAYS)
     dirty = build_features(leaked, prices, calendar, max_day=N_TOY_DAYS)
     rows = clean["d"] <= train_end + HORIZON
-    columns = FEATURE_SETS["v2"]
+    columns = sorted(set().union(*FEATURE_SETS.values()))
     pd.testing.assert_frame_equal(clean.loc[rows, columns], dirty.loc[rows, columns])
 
 
@@ -73,3 +73,9 @@ def test_event_tomorrow_flags_the_day_before_an_event():
     series_a = long[long["id"] == "A_S1"].set_index("d")
     assert series_a.loc[50, "event_tomorrow"] == 1
     assert series_a.loc[51, "event_name_1"] == "SuperBowl"
+
+def test_lag_364_matches_sales_one_year_before():
+    sales, prices, calendar = _toy_data()
+    long = build_features(sales, prices, calendar, max_day=N_TOY_DAYS)
+    row = long[(long["id"] == "A_S1") & (long["d"] == 400)].iloc[0]
+    assert row["lag_364"] == sales.loc[0, "d_36"]
