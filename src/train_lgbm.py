@@ -36,6 +36,20 @@ PARAMS = {
     "seed": 42,
     "verbose": -1,
 }
+OPTUNA_TRIAL_017 = {
+    "learning_rate": 0.020098,
+    "num_leaves": 55,
+    "min_data_in_leaf": 220,
+    "feature_fraction": 0.845761,
+    "bagging_fraction": 0.695659,
+    "lambda_l2": 0.126941,
+}
+PARAM_SETS = {
+    "default": {},
+    "optuna_trial_017": OPTUNA_TRIAL_017,
+    "optuna_trial_017_p1.2": OPTUNA_TRIAL_017 | {"tweedie_variance_power": 1.2},
+    "optuna_trial_017_p1.3": OPTUNA_TRIAL_017 | {"tweedie_variance_power": 1.3},
+}
 NUM_BOOST_ROUND = 2000
 EARLY_STOPPING_ROUNDS = 100
 
@@ -99,13 +113,14 @@ def predict_fold(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--param-set", default="default", choices=sorted(PARAM_SETS))
     parser.add_argument("--feature-set", default="v1", choices=sorted(FEATURE_SETS))
     parser.add_argument("--folds", nargs="+", default=None, help="fold names (default: all)")
     parser.add_argument("--seed", type=int, default=PARAMS["seed"])
     args = parser.parse_args()
-
+    
     feature_cols = FEATURE_SETS[args.feature_set]
-    params = PARAMS | {"seed": args.seed}
+    params = PARAMS | PARAM_SETS[args.param_set] | {"seed": args.seed}
     folds = [f for f in make_folds() if args.folds is None or f.name in args.folds]
 
     sales, calendar, prices = load_data()
@@ -121,9 +136,10 @@ def main() -> None:
     mlflow.set_tracking_uri(MLFLOW_URI)
     mlflow.set_experiment(EXPERIMENT)
     rows = []
-    with mlflow.start_run(run_name=f"lgbm_tweedie_{args.feature_set}_seed{args.seed}"):
+    with mlflow.start_run(run_name = f"lgbm_tweedie_{args.feature_set}_{args.param_set}_seed{args.seed}"):
         mlflow.log_params(params | {
             "feature_set": args.feature_set,
+            "param_set": args.param_set,
             "num_boost_round": NUM_BOOST_ROUND,
             "early_stopping_rounds": EARLY_STOPPING_ROUNDS,
             "folds": ",".join(f.name for f in folds),
@@ -136,7 +152,7 @@ def main() -> None:
                 scores = evaluate_fold(train, prices, calendar, fold, point, poisson_quantiles(point))
 
                 mlflow.log_params(
-                    {"fold": fold.name, "feature_set": args.feature_set, "seed": args.seed}
+                    {"fold": fold.name, "feature_set": args.feature_set,"param_set": args.param_set, "seed": args.seed}
                 )
                 mlflow.log_metrics(scores | {
                     "best_iteration": model.best_iteration,
