@@ -120,17 +120,23 @@ def predict_fold(
     return forecast
 
 
-def fit_fold_dispersion(
+def predict_stop_window(
     model: lgb.Booster,
     features: pd.DataFrame,
     fold: Fold,
     feature_cols: list[str],
     christmas: np.ndarray,
-) -> float:
-    """Negative binomial dispersion fitted on the early-stopping window, never on the validation window."""
+) -> pd.DataFrame:
+    """Mean forecast and actual sales on the early-stopping window (last HORIZON training days).
+
+    Used to fit the negative binomial dispersion, never the validation window.
+    """
     _, stop_rows = split_rows(features, fold, christmas)
-    mean = model.predict(features.loc[stop_rows, feature_cols], num_iteration=model.best_iteration)
-    return fit_nbinom_dispersion(features.loc[stop_rows, "sales"].to_numpy(), mean)
+    stop = features.loc[stop_rows, ["id", "d", "sales"]].copy()
+    stop["mean"] = model.predict(
+        features.loc[stop_rows, feature_cols], num_iteration=model.best_iteration
+    )
+    return stop
 
 
 def main() -> None:
@@ -171,7 +177,8 @@ def main() -> None:
                 start = time.time()
                 model = train_fold(features, fold, feature_cols, christmas, params)
                 point = predict_fold(model, features, fold, feature_cols, train["id"])
-                dispersion = fit_fold_dispersion(model, features, fold, feature_cols, christmas)
+                stop = predict_stop_window(model, features, fold, feature_cols, christmas)
+                dispersion = fit_nbinom_dispersion(stop["sales"].to_numpy(), stop["mean"].to_numpy())
                 scores = evaluate_fold(train, prices, calendar, fold, point, poisson_quantiles(point))
                 nb_scores = evaluate_fold(
                     train, prices, calendar, fold, point, nbinom_quantiles(point, dispersion)
@@ -190,6 +197,9 @@ def main() -> None:
                     forecast_path = Path(tmp) / "point_forecast.npy"
                     np.save(forecast_path, point.astype(np.float32))
                     mlflow.log_artifact(str(forecast_path))
+                    stop_path = Path(tmp) / "stop_forecast.parquet"
+                    stop.to_parquet(stop_path, index=False)
+                    mlflow.log_artifact(str(stop_path))
                 importance = pd.Series(
                     model.feature_importance("gain"), index=model.feature_name()
                 ).sort_values(ascending=False)

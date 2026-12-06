@@ -1,6 +1,7 @@
 import numpy as np
 
 from src.baselines import (
+    fit_grouped_dispersion,
     fit_nbinom_dispersion,
     moving_average,
     nbinom_quantiles,
@@ -55,3 +56,14 @@ def test_fit_nbinom_dispersion_recovers_true_value():
     true_k = 2.0
     actual = rng.negative_binomial(true_k, true_k / (true_k + mean))
     assert abs(fit_nbinom_dispersion(actual, mean) - true_k) < 0.1
+
+
+def test_fit_grouped_dispersion_recovers_each_group():
+    rng = np.random.default_rng(1)
+    mean = rng.uniform(0.5, 5.0, size=40_000)
+    groups = np.repeat(["low", "high"], 20_000)
+    true_k = np.where(groups == "low", 0.8, 5.0)
+    actual = rng.negative_binomial(true_k, true_k / (true_k + mean))
+    fitted = fit_grouped_dispersion(actual, mean, groups)
+    assert abs(fitted["low"] - 0.8) < 0.1
+    assert abs(fitted["high"] - 5.0) < 1.0

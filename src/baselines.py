@@ -68,3 +68,19 @@ def fit_nbinom_dispersion(
 
     result = minimize_scalar(negative_log_likelihood, bounds=np.log(bounds), method="bounded")
     return float(np.exp(result.x))
+
+def fit_grouped_dispersion(
+    actual: np.ndarray, mean_forecast: np.ndarray, groups: np.ndarray
+) -> dict:
+    """One negative binomial dispersion per group, fitted by maximum likelihood.
+
+    groups labels each row (e.g. department or forecast-level bucket) and must be known at
+    forecast time. Returns {group: dispersion}.
+    """
+    actual = np.asarray(actual).ravel()
+    mean_forecast = np.asarray(mean_forecast).ravel()
+    groups = np.asarray(groups).ravel()
+    return {
+        group: fit_nbinom_dispersion(actual[groups == group], mean_forecast[groups == group])
+        for group in np.unique(groups)
+    }
