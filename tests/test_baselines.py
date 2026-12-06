@@ -1,6 +1,13 @@
 import numpy as np
 
-from src.baselines import moving_average, poisson_quantiles, seasonal_naive
+from src.baselines import (
+    fit_nbinom_dispersion,
+    moving_average,
+    nbinom_quantiles,
+    poisson_quantiles,
+    seasonal_naive,
+)
+from src.evaluation import HORIZON
 
 
 def test_seasonal_naive_repeats_last_week():
@@ -28,3 +35,23 @@ def test_poisson_quantiles_are_ordered_and_zero_for_zero_mean():
     np.testing.assert_array_equal(quantiles[0.95][0, 0], 0)
     assert (quantiles[0.05] <= quantiles[0.5]).all()
     assert (quantiles[0.5] <= quantiles[0.95]).all()
+
+def test_nbinom_quantiles_match_example_and_widen_poisson():
+    mean = np.full((1, HORIZON), 2.0)
+    nb = nbinom_quantiles(mean, dispersion=1.0)
+    pois = poisson_quantiles(mean)
+    assert nb[0.95][0, 0] == 7 and pois[0.95][0, 0] == 5
+    assert (nb[0.05] <= nb[0.5]).all() and (nb[0.5] <= nb[0.95]).all()
+
+
+def test_nbinom_quantiles_are_zero_for_zero_mean():
+    quantiles = nbinom_quantiles(np.zeros((2, HORIZON)), dispersion=1.0)
+    assert all((forecast == 0).all() for forecast in quantiles.values())
+
+
+def test_fit_nbinom_dispersion_recovers_true_value():
+    rng = np.random.default_rng(0)
+    mean = rng.uniform(0.5, 5.0, size=50_000)
+    true_k = 2.0
+    actual = rng.negative_binomial(true_k, true_k / (true_k + mean))
+    assert abs(fit_nbinom_dispersion(actual, mean) - true_k) < 0.1

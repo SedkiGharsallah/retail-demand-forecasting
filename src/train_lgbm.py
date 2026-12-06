@@ -4,6 +4,7 @@ Usage: python -m src.train_lgbm --feature-set v1 --folds recent_1 one_year_befor
 """
 
 import argparse
+import tempfile
 import time
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import mlflow
 import numpy as np
 import pandas as pd
 
-from src.baselines import poisson_quantiles
+from src.baselines import fit_nbinom_dispersion, nbinom_quantiles, poisson_quantiles
 from src.data import TRAIN_END, load_data, split_train_test
 from src.evaluation import HORIZON, Fold, evaluate_fold, make_folds
 from src.features import FEATURE_SETS, FEATURES_PATH
@@ -60,6 +61,17 @@ def christmas_days(calendar: pd.DataFrame) -> np.ndarray:
     return calendar.loc[is_christmas, "d"].str.removeprefix("d_").astype(int).to_numpy()
 
 
+def split_rows(
+    features: pd.DataFrame, fold: Fold, christmas: np.ndarray
+) -> tuple[pd.Series, pd.Series]:
+    """Masks of the fit rows and of the early-stopping rows (last HORIZON training days)."""
+    day = features["d"]
+    usable = features["sales"].notna() & ~day.isin(christmas)
+    fit_rows = usable & (day <= fold.train_end - HORIZON)
+    stop_rows = usable & (day > fold.train_end - HORIZON) & (day <= fold.train_end)
+    return fit_rows, stop_rows
+
+
 def train_fold(
     features: pd.DataFrame, fold: Fold, feature_cols: list[str], christmas: np.ndarray, params: dict,
 ) -> lgb.Booster:
@@ -67,10 +79,7 @@ def train_fold(
 
     The validation window of the fold is never used for early stopping.
     """
-    day = features["d"]
-    usable = features["sales"].notna() & ~day.isin(christmas)
-    fit_rows = usable & (day <= fold.train_end - HORIZON)
-    stop_rows = usable & (day > fold.train_end - HORIZON) & (day <= fold.train_end)
+    fit_rows, stop_rows = split_rows(features, fold, christmas)
 
     fit_set = lgb.Dataset(
         features.loc[fit_rows, feature_cols], label=features.loc[fit_rows, "sales"]
@@ -111,6 +120,19 @@ def predict_fold(
     return forecast
 
 
+def fit_fold_dispersion(
+    model: lgb.Booster,
+    features: pd.DataFrame,
+    fold: Fold,
+    feature_cols: list[str],
+    christmas: np.ndarray,
+) -> float:
+    """Negative binomial dispersion fitted on the early-stopping window, never on the validation window."""
+    _, stop_rows = split_rows(features, fold, christmas)
+    mean = model.predict(features.loc[stop_rows, feature_cols], num_iteration=model.best_iteration)
+    return fit_nbinom_dispersion(features.loc[stop_rows, "sales"].to_numpy(), mean)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--param-set", default="default", choices=sorted(PARAM_SETS))
@@ -149,22 +171,35 @@ def main() -> None:
                 start = time.time()
                 model = train_fold(features, fold, feature_cols, christmas, params)
                 point = predict_fold(model, features, fold, feature_cols, train["id"])
+                dispersion = fit_fold_dispersion(model, features, fold, feature_cols, christmas)
                 scores = evaluate_fold(train, prices, calendar, fold, point, poisson_quantiles(point))
+                nb_scores = evaluate_fold(
+                    train, prices, calendar, fold, point, nbinom_quantiles(point, dispersion)
+                )
+                nb_scores = {f"nb_{name}": value for name, value in nb_scores.items() if name != "wrmsse"}
 
                 mlflow.log_params(
                     {"fold": fold.name, "feature_set": args.feature_set,"param_set": args.param_set, "seed": args.seed}
                 )
-                mlflow.log_metrics(scores | {
+                mlflow.log_metrics(scores | nb_scores | {
+                    "nb_dispersion": dispersion,
                     "best_iteration": model.best_iteration,
                     "train_minutes": (time.time() - start) / 60,
                 })
+                with tempfile.TemporaryDirectory() as tmp:
+                    forecast_path = Path(tmp) / "point_forecast.npy"
+                    np.save(forecast_path, point.astype(np.float32))
+                    mlflow.log_artifact(str(forecast_path))
                 importance = pd.Series(
                     model.feature_importance("gain"), index=model.feature_name()
                 ).sort_values(ascending=False)
                 mlflow.log_text(importance.to_string(), "feature_importance_gain.txt")
 
-                rows.append({"fold": fold.name, **scores, "best_iteration": model.best_iteration})
-                print(fold.name, {k: round(v, 3) for k, v in scores.items()})
+                rows.append({
+                    "fold": fold.name, **scores, **nb_scores, "nb_dispersion": dispersion,
+                    "best_iteration": model.best_iteration,
+                })
+                print(fold.name, {k: round(v, 3) for k, v in (scores | nb_scores).items()})
 
         results = pd.DataFrame(rows)
         mean_scores = results.drop(columns="fold").mean()
