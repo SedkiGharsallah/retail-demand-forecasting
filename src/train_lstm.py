@@ -9,11 +9,13 @@ import copy
 import math
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import mlflow
 import numpy as np
 import torch
+from torch import nn
 
 from src.baselines import nbinom_quantiles
 from src.data import load_data, split_train_test
@@ -59,13 +61,13 @@ def to_tensors(batch: dict[str, np.ndarray], device: torch.device) -> dict[str, 
     return {name: torch.as_tensor(values).to(device) for name, values in batch.items()}
 
 
-def forward(model: LSTMForecaster, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+def forward(model: nn.Module, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
     return model(batch["past"], batch["future"], batch["static"], batch["scale"])
 
 
 @torch.no_grad()
 def evaluate_loss(
-    model: LSTMForecaster, arrays: SeriesArrays, series: np.ndarray, origins: np.ndarray,
+    model: nn.Module, arrays: SeriesArrays, series: np.ndarray, origins: np.ndarray,
     context: int, device: torch.device,
 ) -> float:
     """Negative log-likelihood over all masked cells of the given windows."""
@@ -83,7 +85,7 @@ def evaluate_loss(
 
 @torch.no_grad()
 def predict(
-    model: LSTMForecaster, arrays: SeriesArrays, series: np.ndarray, origins: np.ndarray,
+    model: nn.Module, arrays: SeriesArrays, series: np.ndarray, origins: np.ndarray,
     context: int, device: torch.device,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Mean and dispersion (n_windows x HORIZON); the mean is 0 on days the item is not on sale."""
@@ -98,21 +100,28 @@ def predict(
     return np.concatenate(means).astype(np.float64), np.concatenate(dispersions).astype(np.float64)
 
 
+def build_lstm(arrays: SeriesArrays, config: dict) -> LSTMForecaster:
+    return LSTMForecaster(
+        arrays.n_past_features, arrays.n_future_features, arrays.cardinalities,
+        hidden_size=config["hidden_size"], num_layers=config["num_layers"],
+        dropout=config["dropout"], head_size=config["head_size"],
+    )
+
+
+ModelBuilder = Callable[[SeriesArrays, dict], nn.Module]
+
+
 def train_fold(
     arrays: SeriesArrays, fold: Fold, config: dict, seed: int, device: torch.device,
-    max_batches: int | None = None,
-) -> tuple[LSTMForecaster, list[dict]]:
+    max_batches: int | None = None, build_model: ModelBuilder = build_lstm,
+) -> tuple[nn.Module, list[dict]]:
     """Fit on windows whose targets end before the last HORIZON training days, early-stop on them.
 
     The fold's validation window is never used. Returns the weights of the best epoch.
     """
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
-    model = LSTMForecaster(
-        arrays.n_past_features, arrays.n_future_features, arrays.cardinalities,
-        hidden_size=config["hidden_size"], num_layers=config["num_layers"],
-        dropout=config["dropout"], head_size=config["head_size"],
-    ).to(device)
+    model = build_model(arrays, config).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config["lr"])
     stop_series, stop_origins = stop_windows(arrays, fold.train_end)
 
@@ -158,17 +167,24 @@ def train_fold(
     return model, history
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def parse_config(description: str, defaults: dict) -> tuple[argparse.Namespace, dict]:
+    """Command-line options shared by the neural backtests: seed, folds, device, smoke, config."""
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--folds", nargs="+", default=None, help="fold names (default: all)")
     parser.add_argument("--device", default="auto", help="auto, cpu or mps")
     parser.add_argument("--smoke", action="store_true", help="recent_1 only, 2 epochs of 20 batches")
-    for name, value in CONFIG.items():
+    for name, value in defaults.items():
         parser.add_argument(f"--{name.replace('_', '-')}", type=type(value), default=value)
     args = parser.parse_args()
+    return args, {name: getattr(args, name) for name in defaults}
 
-    config = {name: getattr(args, name) for name in CONFIG}
+
+def run_backtest(
+    args: argparse.Namespace, config: dict, build_model: ModelBuilder,
+    experiment: str, smoke_experiment: str, run_name: str,
+) -> None:
+    """Train one model per fold, forecast the fold's HORIZON days, score and log everything to MLflow."""
     max_batches = None
     folds = [f for f in make_folds() if args.folds is None or f.name in args.folds]
     if args.smoke:
@@ -182,15 +198,14 @@ def main() -> None:
     arrays = build_arrays(train, prices, calendar)
 
     mlflow.set_tracking_uri(MLFLOW_URI)
-    mlflow.set_experiment(SMOKE_EXPERIMENT if args.smoke else EXPERIMENT)
-    run_name = f"lstm_nb_h{config['hidden_size']}_c{config['context']}_seed{args.seed}"
+    mlflow.set_experiment(smoke_experiment if args.smoke else experiment)
     with mlflow.start_run(run_name=run_name):
         mlflow.log_params(config | {"seed": args.seed, "device": str(device), "smoke": args.smoke})
         rows = []
         for fold in folds:
             with mlflow.start_run(run_name=fold.name, nested=True):
                 start = time.time()
-                model, history = train_fold(arrays, fold, config, args.seed, device, max_batches)
+                model, history = train_fold(arrays, fold, config, args.seed, device, max_batches, build_model)
                 for record in history:
                     mlflow.log_metrics(
                         {"train_loss": record["train_loss"], "stop_loss": record["stop_loss"]},
@@ -220,6 +235,12 @@ def main() -> None:
         means = {f"mean_{name}": float(np.mean([row[name] for row in rows])) for name in rows[0] if name != "fold"}
         mlflow.log_metrics(means)
         print(means)
+
+
+def main() -> None:
+    args, config = parse_config(__doc__, CONFIG)
+    run_name = f"lstm_nb_h{config['hidden_size']}_c{config['context']}_seed{args.seed}"
+    run_backtest(args, config, build_lstm, EXPERIMENT, SMOKE_EXPERIMENT, run_name)
 
 
 if __name__ == "__main__":

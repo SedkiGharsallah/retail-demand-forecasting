@@ -71,16 +71,25 @@ class LSTMForecaster(nn.Module):
         self, past: torch.Tensor, future: torch.Tensor, static: torch.Tensor, scale: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """past: B x L x P, future: B x H x F, static: B x n_static, scale: B -> (mu, k), each B x H."""
-        batch, context, _ = past.shape
+        context = past.shape[1]
         static_vec = torch.cat(
             [emb(static[:, i]) for i, emb in enumerate(self.embeddings)] + [torch.log(scale)[:, None]],
             dim=1,
         )
         encoder_input = torch.cat([past, static_vec[:, None, :].expand(-1, context, -1)], dim=2)
-        _, (h_n, _) = self.encoder(encoder_input)
-        summary = h_n[-1]
+        return self.decode(self.encode(encoder_input), future, static_vec, scale)
 
-        steps = self.horizon_embedding(torch.arange(HORIZON, device=past.device))
+    def encode(self, encoder_input: torch.Tensor) -> torch.Tensor:
+        """B x L x (P + static) -> B x hidden_size summary of the past (last hidden state)."""
+        _, (h_n, _) = self.encoder(encoder_input)
+        return h_n[-1]
+
+    def decode(
+        self, summary: torch.Tensor, future: torch.Tensor, static_vec: torch.Tensor, scale: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Shared MLP applied to each of the HORIZON days -> (mu, k), each B x H."""
+        batch = summary.shape[0]
+        steps = self.horizon_embedding(torch.arange(HORIZON, device=summary.device))
         head_input = torch.cat([
             summary[:, None, :].expand(-1, HORIZON, -1),
             future,

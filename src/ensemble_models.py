@@ -1,12 +1,16 @@
-"""Seed ensembles of LightGBM and of the LSTM, and their 50/50 combination, on the backtest folds.
+"""Seed ensembles of LightGBM, the LSTM and PatchTST, and their combinations, on the backtest folds.
 
 Reads the saved forecasts of finished runs, so no model is refit. Each ensemble averages the
 means mu of its members with fixed equal weights, set before looking at the ensemble scores.
 Quantiles: negative binomial around the ensemble mean, with
 - lgbm_seeds: the mean over seeds of the global k fitted on the early-stopping window;
-- lstm_seeds and lgbm_lstm: the mean over seeds of the LSTM's k (one per series and day).
+- lstm_seeds and lgbm_lstm: the mean over seeds of the LSTM's k (one per series and day);
+- with --patchtst: patchtst_seeds uses PatchTST's k; lstm_patchtst (1/2 + 1/2) and
+  lgbm_lstm_patchtst (1/3 each) use the mean of the LSTM's and PatchTST's k.
+  These weights were fixed before any PatchTST result was seen.
 
 Usage: python -m src.ensemble_models --seeds 42 7 123
+       python -m src.ensemble_models --seeds 42 7 123 --patchtst
 """
 
 import argparse
@@ -22,6 +26,8 @@ from src.train_lgbm import EXPERIMENT as LGBM_EXPERIMENT
 from src.train_lgbm import MLFLOW_URI
 from src.train_lstm import CONFIG
 from src.train_lstm import EXPERIMENT as LSTM_EXPERIMENT
+from src.train_patchtst import CONFIG as PATCHTST_CONFIG
+from src.train_patchtst import EXPERIMENT as PATCHTST_EXPERIMENT
 
 EXPERIMENT = "ensemble_backtest"
 LGBM_RUN = "lgbm_tweedie_v1_optuna_trial_017_p1.2_seed{seed}"
@@ -57,12 +63,18 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, nargs="+", default=[42, 7, 123])
     parser.add_argument("--context", type=int, default=CONFIG["context"])
     parser.add_argument("--hidden-size", type=int, default=CONFIG["hidden_size"])
+    parser.add_argument("--patchtst", action="store_true", help="add the PatchTST ensembles")
     args = parser.parse_args()
 
     mlflow.set_tracking_uri(MLFLOW_URI)
     lstm_tag = f"h{args.hidden_size}_c{args.context}"
+    patchtst_tag = "p{patch_len}_s{stride}_d{d_model}_c{context}".format(**PATCHTST_CONFIG)
+    tag = f"{lstm_tag}_{patchtst_tag}" if args.patchtst else lstm_tag
     lgbm = [fold_runs(LGBM_EXPERIMENT, LGBM_RUN.format(seed=seed)) for seed in args.seeds]
     lstm = [fold_runs(LSTM_EXPERIMENT, f"lstm_nb_{lstm_tag}_seed{seed}") for seed in args.seeds]
+    patchtst = [
+        fold_runs(PATCHTST_EXPERIMENT, f"patchtst_nb_{patchtst_tag}_seed{seed}") for seed in args.seeds
+    ] if args.patchtst else []
 
     sales, calendar, prices = load_data()
     train, _ = split_train_test(sales)
@@ -79,6 +91,15 @@ def main() -> None:
             "lstm_seeds": (lstm_mu, lstm_k),
             "lgbm_lstm": (0.5 * lgbm_mu + 0.5 * lstm_mu, lstm_k),
         }
+        if args.patchtst:
+            patchtst_mu = mean_artifact(patchtst, fold.name, "point_forecast.npy")
+            patchtst_k = mean_artifact(patchtst, fold.name, "dispersion.npy")
+            neural_k = 0.5 * lstm_k + 0.5 * patchtst_k
+            ensembles |= {
+                "patchtst_seeds": (patchtst_mu, patchtst_k),
+                "lstm_patchtst": (0.5 * lstm_mu + 0.5 * patchtst_mu, neural_k),
+                "lgbm_lstm_patchtst": ((lgbm_mu + lstm_mu + patchtst_mu) / 3, neural_k),
+            }
         for name, (mu, k) in ensembles.items():
             scores = evaluate_fold(train, prices, calendar, fold, mu, nbinom_quantiles(mu, k))
             rows.append({"ensemble": name, "fold": fold.name, **scores})
@@ -88,8 +109,9 @@ def main() -> None:
     seeds = "_".join(map(str, args.seeds))
     mlflow.set_experiment(EXPERIMENT)
     for name, group in table.groupby("ensemble", sort=False):
-        with mlflow.start_run(run_name=f"{name}_{lstm_tag}_{seeds}"):
-            mlflow.log_params({"ensemble": name, "seeds": seeds, "lstm_config": lstm_tag})
+        with mlflow.start_run(run_name=f"{name}_{tag}_{seeds}"):
+            mlflow.log_params({"ensemble": name, "seeds": seeds, "lstm_config": lstm_tag}
+                              | ({"patchtst_config": patchtst_tag} if args.patchtst else {}))
             for row in group.to_dict("records"):
                 with mlflow.start_run(run_name=row["fold"], nested=True):
                     mlflow.log_param("fold", row["fold"])
