@@ -43,6 +43,17 @@ def probability_mass(levels: np.ndarray) -> np.ndarray:
     return mass / mass.sum()
 
 
+def summarize(
+    forecasts: np.ndarray, on_sale: np.ndarray, mass: np.ndarray, level_index: dict[float, int]
+) -> tuple[np.ndarray, np.ndarray, dict[float, np.ndarray]]:
+    """Mean (quantile-weighted), median and QUANTILES of n_series x n_levels x HORIZON forecasts,
+    each n_series x HORIZON and 0 on days the item is not on sale."""
+    mean = np.where(on_sale, np.einsum("l,nlh->nh", mass, forecasts), 0.0)
+    median = np.where(on_sale, forecasts[:, level_index[0.5]], 0.0)
+    quantiles = {q: np.where(on_sale, forecasts[:, level_index[q]], 0.0) for q in QUANTILES}
+    return mean, median, quantiles
+
+
 def series_inputs(arrays: SeriesArrays, i: int, train_end: int, covariates: bool) -> np.ndarray | dict:
     """Context of series i: days launch_day..train_end (columns launch_day - 1 .. train_end - 1)."""
     past = slice(arrays.launch_day[i] - 1, train_end)
@@ -131,9 +142,7 @@ def main() -> None:
 
                 future = slice(fold.train_end, fold.train_end + HORIZON)
                 on_sale = np.isfinite(arrays.price[:, future])
-                mean = np.where(on_sale, np.einsum("l,nlh->nh", mass, forecasts), 0.0)
-                median = np.where(on_sale, forecasts[:, level_index[0.5]], 0.0)
-                quantiles = {q: np.where(on_sale, forecasts[:, level_index[q]], 0.0) for q in QUANTILES}
+                mean, median, quantiles = summarize(forecasts, on_sale, mass, level_index)
 
                 scores = evaluate_fold(train, prices, calendar, fold, mean, quantiles)
                 scores["median_wrmsse"] = evaluate_fold(train, prices, calendar, fold, median, quantiles)["wrmsse"]
