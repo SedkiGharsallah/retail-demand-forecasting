@@ -25,7 +25,6 @@ from src.train_lstm import EXPERIMENT as LSTM_EXPERIMENT
 
 EXPERIMENT = "ensemble_backtest"
 LGBM_RUN = "lgbm_tweedie_v1_optuna_trial_017_p1.2_seed{seed}"
-LSTM_RUN = f"lstm_nb_h{CONFIG['hidden_size']}_c{CONFIG['context']}_seed{{seed}}"
 
 
 def fold_runs(experiment: str, run_name: str) -> pd.DataFrame:
@@ -56,11 +55,14 @@ def mean_artifact(runs: list[pd.DataFrame], fold: str, name: str) -> np.ndarray:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seeds", type=int, nargs="+", default=[42, 7, 123])
+    parser.add_argument("--context", type=int, default=CONFIG["context"])
+    parser.add_argument("--hidden-size", type=int, default=CONFIG["hidden_size"])
     args = parser.parse_args()
 
     mlflow.set_tracking_uri(MLFLOW_URI)
+    lstm_tag = f"h{args.hidden_size}_c{args.context}"
     lgbm = [fold_runs(LGBM_EXPERIMENT, LGBM_RUN.format(seed=seed)) for seed in args.seeds]
-    lstm = [fold_runs(LSTM_EXPERIMENT, LSTM_RUN.format(seed=seed)) for seed in args.seeds]
+    lstm = [fold_runs(LSTM_EXPERIMENT, f"lstm_nb_{lstm_tag}_seed{seed}") for seed in args.seeds]
 
     sales, calendar, prices = load_data()
     train, _ = split_train_test(sales)
@@ -86,8 +88,8 @@ def main() -> None:
     seeds = "_".join(map(str, args.seeds))
     mlflow.set_experiment(EXPERIMENT)
     for name, group in table.groupby("ensemble", sort=False):
-        with mlflow.start_run(run_name=f"{name}_{seeds}"):
-            mlflow.log_params({"ensemble": name, "seeds": seeds})
+        with mlflow.start_run(run_name=f"{name}_{lstm_tag}_{seeds}"):
+            mlflow.log_params({"ensemble": name, "seeds": seeds, "lstm_config": lstm_tag})
             for row in group.to_dict("records"):
                 with mlflow.start_run(run_name=row["fold"], nested=True):
                     mlflow.log_param("fold", row["fold"])
